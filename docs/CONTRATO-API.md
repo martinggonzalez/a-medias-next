@@ -257,3 +257,24 @@ record ExpenseListResponse(List<ExpenseResponse> items) {}
 ```
 
 Usa una base de datos persistente propia para el modo real. No dependas del almacenamiento efímero del contenedor de un proveedor para conservar gastos. No incluyas claves de IA, contraseñas de base de datos ni tokens de servicio en el repositorio o en variables públicas del frontend.
+
+
+## Liquidar todo el saldo (ampliación)
+
+`POST /api/expenses/settlements` con `Authorization: Bearer …` y cuerpo `{ "expenseIds": ["…"] }` (1 a 500 ids).
+
+- Marca como liquidados los tickets pendientes que tengan deuda (la parte de quien no pagó es mayor que cero). Los que ya estaban liquidados se dejan igual, sin cambiar su fecha.
+- Respuesta 200: `{ "items": [Expense…] }` con **todos** los tickets pedidos en su estado actual. El front exige que todos vengan con `settledAt` y que el resto de campos no cambie.
+- 400 si algún ticket no tiene importe que compensar o la lista no es válida; 404 si algún id no existe en el hogar.
+- Es idempotente por estado. Genera un único correo resumen, no uno por ticket.
+
+
+## Cesta de la compra (ampliación)
+
+Todas las rutas llevan `Authorization: Bearer …`. Importes en céntimos; `costPerKm` en euros.
+
+- `GET /api/basket/settings` → `{ homeAddress, costPerKm, stores: [{ name, address, kmOneWay, minutesOneWay }], merchants: [{ name, tickets }], warnings: [] }`.
+- `PUT /api/basket/settings` con `{ homeAddress, costPerKm, stores }` (máx. 12 tiendas, nombres únicos) → mismo formato que el GET.
+- `POST /api/basket/distances` → mismo formato; `warnings` explica las tiendas sin dirección o no encontradas. Puede tardar varios segundos.
+- `POST /api/basket/compare` con `{ items: ["…"] }` (1 a 60) → `{ items: [{ text, stores: [{ store, candidates: [{ product, priceCents, date, score }] }] }] }`. `candidates` vacío = sin precio en esa tienda.
+- 400 si no hay supermercados configurados o los datos no son válidos; 429 si ya hay un cálculo de distancias en curso; 502 si el servicio de mapas no responde.

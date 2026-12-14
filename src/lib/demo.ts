@@ -41,3 +41,9 @@ export function setDemoSettlement(expenses: Expense[], id: string, settled: bool
   const updated = expenseSchema.parse({ ...expense, settledAt: settled ? expense.settledAt ?? new Date().toISOString() : null });
   return expenses.map((item) => item.id === id ? updated : item);
 }
+
+export function setDemoSettlements(expenses: Expense[], ids: string[]): Expense[] {
+  const wanted = new Set(ids);
+  const now = new Date().toISOString();
+  return expenses.map((expense) => wanted.has(expense.id) && expense.paidById && !expense.settledAt ? expenseSchema.parse({ ...expense, settledAt: now }) : expense);
+}

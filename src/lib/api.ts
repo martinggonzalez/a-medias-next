@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { expenseInputSchema, expenseListSchema, expenseSchema, loginSchema, receiptSchema, validateImage, type Expense, type ExpenseInput } from "./domain";
+import { basketCompareSchema, basketSettingsSchema, type BasketCompare, type BasketSettings, type BasketSettingsInput } from "./basket";
 
 export class ApiError extends Error {
   constructor(message: string, public readonly status = 0) {
@@ -128,4 +129,47 @@ export async function setExpenseSettlement(expense: Expense, settled: boolean, t
     throw new ApiError("El backend no confirmó la liquidación o cambió datos del ticket. Actualiza el historial antes de repetir.");
   }
   return updated;
+}
+
+/** Liquida de una vez varios tickets. El backend devuelve cada uno con su estado actual. */
+export async function settleExpenses(expenses: Expense[], token: string): Promise<Expense[]> {
+  if (expenses.length === 0) return [];
+  if (expenses.length > 500) throw new ApiError("Son demasiados tickets para liquidarlos de una vez.");
+  const result = await request("/api/expenses/settlements", {
+    method: "POST",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ expenseIds: expenses.map((expense) => expense.id) })
+  }, expenseListSchema);
+  const originals = new Map(expenses.map((expense) => [expense.id, expense]));
+  const invalid = result.items.length !== expenses.length || result.items.some((item) => {
+    const original = originals.get(item.id);
+    return !original || !item.settledAt || JSON.stringify({ ...item, settledAt: null }) !== JSON.stringify({ ...original, settledAt: null });
+  });
+  if (invalid) throw new ApiError("El backend no confirmó la liquidación de todos los tickets o cambió sus datos. Actualiza el historial antes de repetir.");
+  return result.items;
+}
+
+export async function getBasketSettings(token: string): Promise<BasketSettings> {
+  return request("/api/basket/settings", { method: "GET", headers: authorized(token) }, basketSettingsSchema);
+}
+
+export async function saveBasketSettings(input: BasketSettingsInput, token: string): Promise<BasketSettings> {
+  return request("/api/basket/settings", {
+    method: "PUT",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  }, basketSettingsSchema);
+}
+
+/** Calcula los km de casa a cada tienda con OpenStreetMap; puede tardar unos segundos. */
+export async function calculateBasketDistances(token: string): Promise<BasketSettings> {
+  return request("/api/basket/distances", { method: "POST", headers: authorized(token) }, basketSettingsSchema);
+}
+
+export async function compareBasket(items: string[], token: string): Promise<BasketCompare> {
+  return request("/api/basket/compare", {
+    method: "POST",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ items })
+  }, basketCompareSchema);
 }

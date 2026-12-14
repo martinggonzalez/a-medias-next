@@ -1,4 +1,4 @@
-export type IconName = "camera" | "upload" | "receipt" | "check" | "plus" | "trash" | "arrow" | "history" | "close" | "lock" | "refresh" | "download" | "users" | "logout"|"alert";
+export type IconName = "camera" | "upload" | "receipt" | "check" | "plus" | "trash" | "arrow" | "history" | "close" | "lock" | "refresh" | "download" | "users" | "logout"|"alert"|"cart";
 
 const paths: Record<IconName, string[]> = {
   camera: ["M14 4h-4L8 7H4a2 2 0 0 0-2 2v10h20V9a2 2 0 0 0-2-2h-4z", "M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0"],
@@ -15,6 +15,7 @@ const paths: Record<IconName, string[]> = {
   download: ["M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"],
   users: ["M15 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0M5 21v-3a7 7 0 0 1 14 0v3M17 3a4 4 0 0 1 0 8M22 21v-4a5 5 0 0 0-3-5"],
   logout: ["M9 3H3v18h6M9 12h12m-5-5 5 5-5 5"],
+  cart: ["M3 4h2.2l2.3 10.5h10.3l2.2-7.5H6.3", "M9.5 19.5h.01M17 19.5h.01"],
   alert: ["M12 9v4M12 17h.01", "M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"]
 };
 

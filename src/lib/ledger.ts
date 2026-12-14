@@ -69,3 +69,55 @@ export function summarizeLedger(expenses: Expense[], currency: Currency) {
   }
   return { totalCents, sharedCents, personalCents: totalCents - sharedCents, people, unassignedCents, unknownDebtCount, pendingCount };
 }
+
+/** Tickets con deuda que compensar y sin liquidar, en una moneda (las monedas nunca se mezclan). */
+export function pendingDebtTickets(expenses: Expense[], currency: Currency): Expense[] {
+  return expenses.filter((expense) => {
+    if (expense.currency !== currency || expense.settledAt) return false;
+    const debt = ticketDebt(expense);
+    return debt !== null && debt.amountCents > 0;
+  });
+}
+
+/** Saldo neto que queda al compensar de golpe un conjunto de tickets. */
+export function netSettlement(tickets: Expense[], currency: Currency) {
+  const ledger = summarizeLedger(tickets, currency);
+  const debtor = ledger.people.find((person) => person.pendingBalanceCents < 0);
+  const creditor = ledger.people.find((person) => person.pendingBalanceCents > 0);
+  return { count: ledger.pendingCount, netCents: debtor ? -debtor.pendingBalanceCents : 0, debtor: debtor?.id ?? null, creditor: creditor?.id ?? null };
+}
+
+/** Producto cargado a la otra persona: se tacha para revisar solo lo compartido y lo propio. */
+export function isOtherPersonsItem(item: { ownerId?: string | null }, me: CoupleMemberId | null): boolean {
+  return me !== null && item.ownerId != null && item.ownerId !== me && coupleMembers.some((person) => person.id === item.ownerId);
+}
+
+/**
+ * «Liquidar todo» solo lo ve quien debe en el saldo total de los tickets pendientes (el que hace el Bizum).
+ * Si las deudas se compensan, pueden los dos. Sin identidad conocida (modo demo) se permite; en modo API el backend repite la comprobación.
+ */
+export function canSettleAll(tickets: Expense[], currency: Currency, me: CoupleMemberId | null): boolean {
+  if (tickets.length === 0) return false;
+  if (me === null) return true;
+  const net = netSettlement(tickets, currency);
+  return net.netCents === 0 || net.debtor === me;
+}
+
+/** Cuántos tickets pendientes de liquidar hay en cada mes (YYYY-MM), en una moneda. */
+export function pendingCountByMonth(expenses: Expense[], currency: Currency): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const expense of pendingDebtTickets(expenses, currency)) {
+    const month = expense.date.slice(0, 7);
+    counts[month] = (counts[month] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** Meses a ofrecer (YYYY-MM), del más reciente al más antiguo: los que tienen tickets, el actual y el seleccionado. */
+export function monthOptions(expenses: Expense[], currency: Currency, selected: string, current: string): string[] {
+  const months = new Set<string>([selected, current]);
+  for (const expense of expenses) {
+    if (expense.currency === currency) months.add(expense.date.slice(0, 7));
+  }
+  return [...months].sort((first, second) => second.localeCompare(first));
+}

@@ -4,13 +4,14 @@ import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import * as api from "@/lib/api";
-import { createDemoExpense, DEMO_STORAGE_KEY, loadDemoExpenses, persistDemoExpenses, setDemoSettlement } from "@/lib/demo";
+import { createDemoExpense, DEMO_STORAGE_KEY, loadDemoExpenses, persistDemoExpenses, setDemoSettlement, setDemoSettlements } from "@/lib/demo";
 import { amountInput, blankLine, coupleMembers, currencies, defaultParticipants, localDate, makeExpenseInput, MAX_LINES, money, sampleReceipt, splitItems, toCents, validateImage, type CoupleMemberId, type Currency, type DraftLine, type Expense, type Participant, type Receipt, type SplitMode } from "@/lib/domain";
 import { memberAvatars } from "@/lib/avatars";
-import { memberName, summarizeLedger, ticketDebt } from "@/lib/ledger";
+import { canSettleAll, isOtherPersonsItem, memberName, monthOptions, netSettlement, pendingCountByMonth, pendingDebtTickets, summarizeLedger, ticketDebt } from "@/lib/ledger";
 import { CURRENT_MEMBER_KEY, loadCurrentMember } from "@/lib/preferences";
 import { memberIdFromToken } from "@/lib/session";
 import { prepareImage } from "@/lib/image-prepare";
+import { BasketPanel } from "./basket-panel";
 import { CropDialog } from "./crop-dialog";
 import { Icon } from "./icon";
 
@@ -46,7 +47,7 @@ function App() {
   const [expenses, setExpenses] = useState<Expense[]>(initialHistory.items);
   const [historyReady, setHistoryReady] = useState(IS_DEMO && !initialHistory.error);
   const [notice, setNotice] = useState<Notice | null>(initialHistory.error ? { kind: "error", message: initialHistory.error } : null);
-  const [tab, setTab] = useState<"new" | "history">("new");
+  const [tab, setTab] = useState<"new" | "history" | "basket">("new");
   const [session, setSession] = useState<Session | null>(null);
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
@@ -337,6 +338,30 @@ function App() {
     });
   }
 
+  async function changeSettlementAll(tickets: Expense[]) {
+    if (tickets.length === 0) return;
+    const currency = tickets[0].currency;
+    const net = netSettlement(tickets, currency);
+    const detail = net.debtor && net.creditor ? `${memberName(net.debtor)} ya ha compensado ${money(net.netCents, currency)} a ${memberName(net.creditor)}` : "las deudas de ambos se compensan entre sí";
+    const plural = tickets.length === 1 ? "" : "s";
+    if (!window.confirm(`¿Confirmas que ${detail} y quieres marcar como liquidado${plural} ${tickets.length} ticket${plural}? Esto no realiza ningún Bizum.`)) return;
+    await runTask("Liquidando todos los tickets", async () => {
+      if (IS_DEMO) {
+        const next = setDemoSettlements(loadDemoExpenses(window.localStorage), tickets.map((ticket) => ticket.id));
+        persistDemoExpenses(next, window.localStorage);
+        setExpenses(next);
+      } else {
+        if (!session) throw new api.ApiError("Inicia sesión para liquidar los tickets.", 401);
+        const token = session.token;
+        const updated = await api.settleExpenses(tickets, token);
+        if (tokenRef.current !== token) return;
+        const byId = new Map(updated.map((item) => [item.id, item]));
+        setExpenses((previous) => previous.map((item) => byId.get(item.id) ?? item));
+      }
+      setNotice({ kind: "success", message: `${tickets.length} ticket${plural} liquidado${plural}. Las deudas se han recalculado; el gasto real no cambia.` });
+    });
+  }
+
   function selectRegistrant(id: CoupleMemberId) {
     setRegisteredById(id);
     setPaidById(id);
@@ -386,18 +411,18 @@ function App() {
           <div className="hero-art" aria-hidden="true"><Image src="/hero-art.png" alt="" width={926} height={520} style={{ width: "100%", height: "auto" }} priority /></div>
         </section>
 
-        <div className={`environment-banner ${IS_DEMO ? "" : "api-banner"}`}><Icon name={IS_DEMO ? "receipt" : "lock"} /><p>{IS_DEMO ? <><strong>Estás probando una demo.</strong> El historial se guarda solo en este navegador y la IA no está conectada. Las fotos no se envían.</> : <><strong>Modo API · Spring Boot.</strong> La lectura envía la foto a tu backend; este podrá enviarla al proveedor de IA configurado.</>}</p></div>
+        {unlocked && <div className={`environment-banner ${IS_DEMO ? "" : "api-banner"}`}><Icon name={IS_DEMO ? "receipt" : "lock"} /><p>{IS_DEMO ? <><strong>Estás probando una demo.</strong> El historial se guarda solo en este navegador y la IA no está conectada. Las fotos no se envían.</> : <><strong>Acceso Correcto</strong></>}</p></div>}
 
         {notice && <div className={`notice ${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}><p>{notice.message}</p><button type="button" className="icon-button" aria-label="Cerrar aviso" onClick={() => setNotice(null)}><Icon name="close" /></button></div>}
         {busy && <p className="busy-message" role="status"><span className="spinner" />{busy}… El primer arranque del servidor puede tardar. No cierres esta pestaña.</p>}
 
         {!unlocked && <LoginPanel onLogin={login} busy={Boolean(busy)} />}
 
-        <div className="workspace-heading"><nav className="view-switch" aria-label="Secciones"><button type="button" aria-pressed={tab === "new"} className={tab === "new" ? "active" : ""} onClick={() => setTab("new")}><Icon name="plus" />Nuevo gasto</button><button type="button" aria-pressed={tab === "history"} className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}><Icon name="history" />Historial<span className="count-badge">{expenses.length}</span></button></nav><span className="workspace-hint"><Icon name="lock" />Vuestros gastos, en orden</span></div>
+        {unlocked && <div className="workspace-heading"><nav className="view-switch" aria-label="Secciones"><button type="button" aria-pressed={tab === "new"} className={tab === "new" ? "active" : ""} onClick={() => setTab("new")}><Icon name="plus" />Nuevo gasto</button><button type="button" aria-pressed={tab === "history"} className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}><Icon name="history" />Historial<span className="count-badge">{expenses.length}</span></button><button type="button" aria-pressed={tab === "basket"} className={tab === "basket" ? "active" : ""} onClick={() => setTab("basket")}><Icon name="cart" />Cesta</button></nav><span className="workspace-hint"><Icon name="lock" />Vuestros gastos, en orden</span></div>}
 
         {unlocked && !historyReady && <div className="notice info"><p>Carga el historial antes de guardar gastos nuevos.</p><button type="button" className="button small secondary" disabled={Boolean(busy)} onClick={() => void refreshHistory()}>Cargar historial</button></div>}
 
-        {tab === "new" ? <form onSubmit={(event) => void save(event)} className="editor-layout">
+        {unlocked && (tab === "new" ? <form onSubmit={(event) => void save(event)} className="editor-layout">
           <div className="editor-main">
             <section className="card capture-card"><SectionHeading number="01" title="Empieza con un ticket" subtitle="Haz una foto o añade los productos a mano." /><fieldset disabled={locked} className="field-reset">
               <div className="ticket-identity">
@@ -463,9 +488,9 @@ function App() {
             </section>
             <div className="tip-card"><span>✦</span><p><strong>Las pequeñas cuentas, claras.</strong> Compartid lo común y asignad lo personal a su propietario, aunque una sola persona pague toda la compra.</p></div>
           </aside>
-        </form> : <HistoryPanel me={session?.memberId ?? null} expenses={expenses} disabled={locked || !historyReady} onDelete={removeExpense} onRefresh={refreshHistory} onClearDemo={clearDemoHistory} onSettlement={changeSettlement} />}
+        </form> : tab === "basket" ? <BasketPanel token={session?.token ?? null} disabled={locked} /> : <HistoryPanel me={session?.memberId ?? null} expenses={expenses} disabled={locked || !historyReady} onDelete={removeExpense} onRefresh={refreshHistory} onClearDemo={clearDemoHistory} onSettlement={changeSettlement} onSettleAll={changeSettlementAll} />)}
 
-        <footer className="site-footer"><span className="brand-mini">a medias.</span><span>Hecho para compartir, no para complicarse.</span>{IS_DEMO && <button type="button" className="text-button" disabled={Boolean(busy)} onClick={clearDemoHistory}>Borrar datos de la demo</button>}</footer>
+        {unlocked && <footer className="site-footer"><span className="brand-mini">a medias.</span><span>Hecho para compartir, no para complicarse.</span>{IS_DEMO && <button type="button" className="text-button" disabled={Boolean(busy)} onClick={clearDemoHistory}>Borrar datos de la demo</button>}</footer>}
       </main>
       {cropSource && <CropDialog file={cropSource} onCancel={() => setCropSource(null)} onConfirm={acceptPhoto} />}
     </div>
@@ -487,12 +512,15 @@ function LoginPanel({ onLogin, busy }: { onLogin: (email: string, password: stri
   return <section className="card login-panel"><div><span className="login-icon"><Icon name="lock" /></span><h2>Vuestro espacio privado</h2><p>Inicia sesión con una cuenta creada en tu backend. Este frontend no incluye un servidor de usuarios.</p></div><form onSubmit={(event) => void submit(event)}><label>Email<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} required disabled={busy} /></label><label>Contraseña<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} maxLength={200} required disabled={busy} /></label><button className="button primary" disabled={busy}>Entrar<Icon name="arrow" /></button></form></section>;
 }
 
-function HistoryPanel({ me, expenses, disabled, onDelete, onRefresh, onClearDemo, onSettlement }: { me: CoupleMemberId | null; expenses: Expense[]; disabled: boolean; onDelete: (expense: Expense) => Promise<void>; onRefresh: () => Promise<void>; onClearDemo: () => void; onSettlement: (expense: Expense, settled: boolean) => Promise<void> }) {
+function HistoryPanel({ me, expenses, disabled, onDelete, onRefresh, onClearDemo, onSettlement, onSettleAll }: { me: CoupleMemberId | null; expenses: Expense[]; disabled: boolean; onDelete: (expense: Expense) => Promise<void>; onRefresh: () => Promise<void>; onClearDemo: () => void; onSettlement: (expense: Expense, settled: boolean) => Promise<void>; onSettleAll: (tickets: Expense[]) => Promise<void> }) {
   const [month, setMonth] = useState(() => localDate().slice(0, 7));
   const [currency, setCurrency] = useState<Currency>("EUR");
   const visible = expenses.filter((expense) => expense.date.startsWith(month) && expense.currency === currency).sort((first, second) => second.date.localeCompare(first.date) || second.createdAt.localeCompare(first.createdAt));
   const monthly = summarizeLedger(visible, currency);
   const balance = summarizeLedger(expenses, currency);
+  const pending = pendingDebtTickets(expenses, currency);
+  const pendingByMonth = pendingCountByMonth(expenses, currency);
+  const months = monthOptions(expenses, currency, month, localDate().slice(0, 7));
   const debtor = balance.people.find((person) => person.pendingBalanceCents < 0);
   const creditor = balance.people.find((person) => person.pendingBalanceCents > 0);
 
@@ -510,6 +538,11 @@ function HistoryPanel({ me, expenses, disabled, onDelete, onRefresh, onClearDemo
 
   return <section className="history-view">
     <div className="history-toolbar"><div><h2>Las cuentas, a la vista</h2><p>Consulta vuestros gastos compartidos e individuales cada mes.</p></div><div className="history-actions"><button type="button" className="button secondary small" disabled={disabled} onClick={() => void onRefresh()}><Icon name="refresh" />Actualizar</button><button type="button" className="button secondary small" disabled={disabled || expenses.length === 0} onClick={exportHistory}><Icon name="download" />Exportar JSON</button></div></div>
+    <nav className="month-strip" aria-label="Meses con tickets">{months.map((value) => {
+      const count = pendingByMonth[value] ?? 0;
+      const label = new Intl.DateTimeFormat("es-ES", { month: "short", year: "numeric" }).format(new Date(`${value}-01T12:00:00`));
+      return <button type="button" className={`month-chip ${value === month ? "active" : ""}`} aria-pressed={value === month} key={value} onClick={() => setMonth(value)}>{label}{count > 0 && <span className="month-badge" data-testid={`pending-${value}`} aria-label={`${count} ticket${count === 1 ? "" : "s"} pendiente${count === 1 ? "" : "s"}`}>{count}</span>}</button>;
+    })}</nav>
     <div className="history-overview card"><div><span className="eyebrow">TOTAL DEL MES</span><strong data-testid="monthly-total">{money(monthly.totalCents, currency)}</strong><p>{visible.length} gasto{visible.length === 1 ? "" : "s"} · Sin mezclar monedas</p><div className="monthly-subtotals"><span>Compartido <b data-testid="monthly-shared">{money(monthly.sharedCents, currency)}</b></span><span>Individual <b data-testid="monthly-personal">{money(monthly.personalCents, currency)}</b></span></div></div><div className="history-filters"><label>Mes<input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label><label>Moneda<select value={currency} onChange={(event) => setCurrency(event.target.value as Currency)}>{currencies.map((code) => <option key={code}>{code}</option>)}</select></label></div></div>
     <div className="person-ledgers">{monthly.people.map((person) => <section className="card person-ledger" key={person.id} aria-label={`Gasto mensual de ${person.name}`}>
       <h3>{person.name}</h3><p>Gasto que le corresponde este mes</p><strong data-testid={`spent-${person.id}`}>{money(person.spentCents, currency)}</strong>
@@ -521,6 +554,8 @@ function HistoryPanel({ me, expenses, disabled, onDelete, onRefresh, onClearDemo
       <h3 data-testid="net-debt">{debtor && creditor ? `${debtor.name} debe ${money(-debtor.pendingBalanceCents, currency)} a ${creditor.name}` : "No hay saldo neto pendiente"}</h3>
       <div className="balance-people">{balance.people.map((person) => <p key={person.id}><span>{person.name}</span><strong data-testid={`pending-${person.id}`}>{person.pendingBalanceCents < 0 ? `Por pagar: ${money(-person.pendingBalanceCents, currency)}` : person.pendingBalanceCents > 0 ? `Por recibir: ${money(person.pendingBalanceCents, currency)}` : "Al día"}</strong></p>)}</div>
       <p className="field-hint">{balance.pendingCount} ticket{balance.pendingCount === 1 ? "" : "s"} sin liquidar. Se compensan las deudas de ambos, incluidos otros meses, sin mezclar monedas. Si liquidáis el saldo neto, marcad todos los tickets incluidos en esa compensación.</p>
+      {canSettleAll(pending, currency, me) && <button type="button" className="button primary settle-all" data-testid="settle-all" disabled={disabled} onClick={() => void onSettleAll(pending)}>Liquidar todo el saldo · {pending.length} ticket{pending.length === 1 ? "" : "s"}</button>}
+      {pending.length > 0 && !canSettleAll(pending, currency, me) && <p className="field-hint settle-hint">Liquidar todo de una vez lo hace quien debe en el saldo total. Mientras tanto, marca los tickets uno a uno.</p>}
       <p className="field-hint">Marcar «Pagado / Bizum hecho» registra una liquidación completa; no envía dinero. Cambia la deuda, nunca el gasto real ni la parte de cada persona.</p>
       {balance.unknownDebtCount > 0 && <p className="inline-warning">{balance.unknownDebtCount} ticket{balance.unknownDebtCount === 1 ? "" : "s"} antiguo{balance.unknownDebtCount === 1 ? "" : "s"} sin pagador o con identidades no reconocidas: sus deudas no se pueden calcular. No se han inventado pagos.</p>}
     </section>
@@ -538,7 +573,7 @@ function HistoryPanel({ me, expenses, disabled, onDelete, onRefresh, onClearDemo
         <label className="check-label"><input type="checkbox" aria-label={`Liquidar ticket de ${expense.merchant}`} checked={Boolean(expense.settledAt)} disabled={disabled || !debt || debt.amountCents === 0} onChange={(event) => void onSettlement(expense, event.target.checked)} />Pagado / Bizum hecho</label>
         {expense.settledAt && <small>Liquidado el {new Intl.DateTimeFormat("es-ES", { dateStyle: "short", timeStyle: "short" }).format(new Date(expense.settledAt))}. Desmarca para volver a pendiente.</small>}
       </div>
-      <details><summary>Ver productos y reparto</summary><ul className="saved-products">{expense.items.map((item) => <li className={item.selected ? "" : "not-shared"} key={item.id}><span>{item.selected ? "✓" : "—"} {item.name}<small> · {!item.selected ? "Excluido" : item.ownerId == null ? "Compartido" : `Solo ${expense.participants.find((person) => person.id === item.ownerId)?.name}`}</small></span><strong>{money(item.amountCents, expense.currency)}</strong></li>)}</ul><p className="field-hint">{expense.splitMode === "equal" ? "Los productos compartidos se reparten a partes iguales." : `Solo lo compartido se reparte con estos pesos: ${expense.participants.map((person) => `${person.name} (${person.weight})`).join(", ")}.`} Los productos individuales se suman íntegros a su propietario.</p></details>
+      <details><summary>Ver productos y reparto</summary><ul className="saved-products">{expense.items.map((item) => <li className={`${item.selected ? "" : "not-shared"} ${isOtherPersonsItem(item, me) ? "other-owner" : ""}`} key={item.id}><span>{item.selected ? "✓" : "—"} {item.name}<small> · {!item.selected ? "Excluido" : item.ownerId == null ? "Compartido" : `Solo ${expense.participants.find((person) => person.id === item.ownerId)?.name}`}</small></span><strong>{money(item.amountCents, expense.currency)}</strong></li>)}</ul><p className="field-hint">{expense.splitMode === "equal" ? "Los productos compartidos se reparten a partes iguales." : `Solo lo compartido se reparte con estos pesos: ${expense.participants.map((person) => `${person.name} (${person.weight})`).join(", ")}.`} Los productos individuales se suman íntegros a su propietario.</p>{me && expense.items.some((item) => isOtherPersonsItem(item, me)) && <p className="field-hint">Tachado: productos de {memberName(me === "adela" ? "martin" : "adela")}. Sin tachar, lo compartido y lo tuyo.</p>}</details>
     </article>; })}</div>}
     <div className="history-bottom"><p>Hasta 500 últimos gastos. La exportación incluye el historial cargado, no las fotos.</p>{IS_DEMO && <button type="button" className="text-button" onClick={onClearDemo} disabled={disabled}>Vaciar historial local</button>}</div>
   </section>;
